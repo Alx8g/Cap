@@ -2582,7 +2582,12 @@ fn note_recorded_both_ways(kept: bool) -> (tempfile::TempDir, Library, DocMeta, 
 
 fn ogg_names(dir: &std::path::Path) -> Vec<String> {
     let mut names: Vec<String> = std::fs::read_dir(dir)
-        .map(|e| e.filter_map(Result::ok).filter_map(|e| e.file_name().into_string().ok()).collect())
+        .map(|e| {
+            e.filter_map(Result::ok)
+                .filter_map(|e| e.file_name().into_string().ok())
+                .filter(|name| name.ends_with(".ogg"))
+                .collect()
+        })
         .unwrap_or_default();
     names.sort();
     names
