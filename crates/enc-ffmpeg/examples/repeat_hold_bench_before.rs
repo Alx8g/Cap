@@ -89,11 +89,6 @@ fn cpu_times() -> (f64, f64) {
     (0.0, 0.0)
 }
 
-#[cfg(not(unix))]
-fn cpu_times() -> (f64, f64) {
-    (0.0, 0.0)
-}
-
 fn output_bytes(dir: &Path) -> u64 {
     std::fs::read_dir(dir)
         .map(|entries| {
