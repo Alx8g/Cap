@@ -1433,6 +1433,7 @@ fn zoom_timeline_windows(
     fps: u32,
     frame_windows: &FrameWindows,
     clip_count: usize,
+    duration: f64,
 ) -> (
     Vec<Option<ZoomTimelineWindow>>,
     Vec<Option<ZoomTimelineWindow>>,
@@ -1441,6 +1442,21 @@ fn zoom_timeline_windows(
     let mut outgoing: Vec<Option<(f64, f64)>> = vec![None; clip_count];
     if fps == 0 || clip_count == 0 {
         return (vec![None; clip_count], vec![None; clip_count]);
+    }
+    // Extremely large windows (for example an absurd frame rate that will be
+    // rejected by the encoder) should not spend billions of iterations just
+    // deriving zoom windows; fall back to the full project span per clip.
+    const MAX_SCAN_FRAMES: u32 = 2_000_000;
+    if frame_windows
+        .windows()
+        .iter()
+        .any(|window| window.end.saturating_sub(window.start) > MAX_SCAN_FRAMES)
+    {
+        let full = ZoomTimelineWindow {
+            from_secs: 0.0,
+            to_secs: duration.max(0.0) as f32,
+        };
+        return (vec![Some(full); clip_count], vec![Some(full); clip_count]);
     }
     let timeline = project.timeline.as_ref();
     let has_transitions = timeline.is_some_and(|timeline| !timeline.transitions.is_empty());
@@ -1585,8 +1601,13 @@ pub async fn render_video_to_channel(
         })
         .collect();
 
-    let (clip_windows, outgoing_windows) =
-        zoom_timeline_windows(project, fps, &frame_windows, render_segments.len());
+    let (clip_windows, outgoing_windows) = zoom_timeline_windows(
+        project,
+        fps,
+        &frame_windows,
+        render_segments.len(),
+        duration,
+    );
     let mut zoom_plans = ZoomPlanPair::default();
     let mut zoom_timelines = build_zoom_timelines(
         project,
@@ -2202,8 +2223,13 @@ pub async fn render_video_to_channel_nv12(
         .collect();
 
     let zoom_build_start = Instant::now();
-    let (clip_windows, outgoing_windows) =
-        zoom_timeline_windows(project, fps, &frame_windows, render_segments.len());
+    let (clip_windows, outgoing_windows) = zoom_timeline_windows(
+        project,
+        fps,
+        &frame_windows,
+        render_segments.len(),
+        duration,
+    );
     let mut zoom_plans = ZoomPlanPair::default();
     let mut zoom_timelines = build_zoom_timelines(
         project,
