@@ -369,7 +369,7 @@ fn same_result(
         cap_project::synchronize_captions(&mut config, durations);
         config
             .timeline
-            .map(|timeline| timeline.caption_segments)
+            .map(|timeline| timeline.into_fields().caption_segments)
             .unwrap_or_default()
     };
     let (old_captions, new_captions) = (captions(old, old_durations), captions(new, new_durations));

@@ -230,10 +230,13 @@ fn ref_get_frame_mapping_unheld<'a>(
 }
 
 fn ref_held_time_before(windows: &[(f64, f64)], time: f64) -> f64 {
+    if windows.is_empty() {
+        return -0.0;
+    }
     windows
         .iter()
         .map(|(start, end)| (time.min(*end) - start).max(0.0))
-        .sum()
+        .fold(0.0, |total, held| total + held)
 }
 
 fn ref_active_hold_window(windows: &[(f64, f64)], time: f64) -> Option<(f64, f64)> {

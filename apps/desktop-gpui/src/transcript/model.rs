@@ -470,7 +470,7 @@ impl TranscriptEdl {
             kept_count: kept.iter().filter(|kept| **kept).count(),
             kept,
             mappings,
-            holds: timeline.hold_windows(),
+            holds: timeline.hold_windows().to_vec(),
             kept_ranges,
             cut_runs,
         }

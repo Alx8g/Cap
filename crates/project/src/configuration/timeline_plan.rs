@@ -36,6 +36,51 @@ impl Deref for HoldWindows {
     }
 }
 
+impl AsRef<[(f64, f64)]> for HoldWindows {
+    fn as_ref(&self) -> &[(f64, f64)] {
+        self.as_slice()
+    }
+}
+
+pub struct HoldWindowsIntoIter {
+    windows: Option<Arc<[(f64, f64)]>>,
+    index: usize,
+}
+
+impl Iterator for HoldWindowsIntoIter {
+    type Item = (f64, f64);
+
+    fn next(&mut self) -> Option<Self::Item> {
+        let windows = self.windows.as_deref()?;
+        let window = *windows.get(self.index)?;
+        self.index += 1;
+        Some(window)
+    }
+
+    fn size_hint(&self) -> (usize, Option<usize>) {
+        let remaining = self
+            .windows
+            .as_deref()
+            .map_or(0, |windows| windows.len().saturating_sub(self.index));
+        (remaining, Some(remaining))
+    }
+}
+
+impl ExactSizeIterator for HoldWindowsIntoIter {}
+impl std::iter::FusedIterator for HoldWindowsIntoIter {}
+
+impl IntoIterator for HoldWindows {
+    type Item = (f64, f64);
+    type IntoIter = HoldWindowsIntoIter;
+
+    fn into_iter(self) -> Self::IntoIter {
+        HoldWindowsIntoIter {
+            windows: self.0,
+            index: 0,
+        }
+    }
+}
+
 impl<'a> IntoIterator for &'a HoldWindows {
     type Item = &'a (f64, f64);
     type IntoIter = std::slice::Iter<'a, (f64, f64)>;

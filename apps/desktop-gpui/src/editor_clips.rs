@@ -3369,7 +3369,7 @@ fn source_timeline_segments_for_import(
     let limits = cap_project::late_audio_trim_limits(studio, &durations);
     let mut imported_segments = Vec::new();
 
-    for segment in timeline.segments {
+    for segment in timeline.into_fields().segments {
         let source_index = segment.recording_clip;
         if canvas == Some(source_index) {
             continue;
@@ -5573,6 +5573,7 @@ mod tests {
         let names: Vec<_> = config
             .timeline
             .unwrap()
+            .into_fields()
             .segments
             .into_iter()
             .map(|segment| (segment.recording_clip, segment.name))
