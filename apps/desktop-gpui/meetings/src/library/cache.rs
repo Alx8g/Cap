@@ -422,11 +422,21 @@ fn encode_envelope(kind: u8, stamp: Option<Stamp>, source_hash: u64, body: &[u8]
 
 fn sidecar_dir(doc_dir: &Path) -> io::Result<std::path::PathBuf> {
     let dir = doc_dir.join(SIDECAR_DIR);
-    fs::create_dir_all(&dir)?;
+    match fs::create_dir(&dir) {
+        Ok(()) => {}
+        Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {}
+        Err(error) => return Err(error),
+    }
     Ok(dir)
 }
 
 fn write_sidecar(doc_dir: &Path, name: &str, bytes: &[u8]) -> io::Result<()> {
+    if !doc_dir.is_dir() {
+        return Err(io::Error::new(
+            io::ErrorKind::NotFound,
+            "document directory is gone",
+        ));
+    }
     let dir = sidecar_dir(doc_dir)?;
     let tmp = dir.join(format!(
         ".{name}.{}.{}.tmp",

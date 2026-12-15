@@ -211,6 +211,16 @@ fn parse_catalog(bytes: &[u8]) -> Option<CatalogState> {
 }
 
 pub(super) fn save_catalog(root: &Path, catalog: &CatalogState) -> io::Result<()> {
+    match fs::metadata(root) {
+        Ok(meta) if meta.is_dir() => {}
+        Ok(_) => {
+            return Err(io::Error::new(
+                io::ErrorKind::NotADirectory,
+                "library root is not a directory",
+            ));
+        }
+        Err(error) => return Err(error),
+    }
     let entries: Vec<CatalogEntryWire> = catalog
         .entries
         .values()

@@ -1640,6 +1640,80 @@ fn incremental_updates_and_external_sweep_keep_search_exact() {
 }
 
 #[test]
+fn listing_fails_when_the_root_is_missing_or_not_a_directory() {
+    let (dir, library) = lib();
+    let root = library.root().to_path_buf();
+    let moved = dir.path().join("moved-away");
+    let mut note = library.create(DocKind::Note, t(1, 9), 1).unwrap();
+    note.title = "Restored root".into();
+    library.save(&note).unwrap();
+    assert!(library.wait_for_index(std::time::Duration::from_secs(30)));
+
+    std::fs::rename(&root, &moved).unwrap();
+    assert!(library.list(&ListFilter::default()).is_err());
+    assert!(
+        library
+            .search("anything", &SearchOptions::default())
+            .is_err()
+    );
+    assert!(library.refresh().is_err());
+    std::fs::rename(&moved, &root).unwrap();
+    let listed = library.list(&ListFilter::default()).unwrap();
+    assert_eq!(listed.docs.len(), 1);
+    assert_eq!(listed.docs[0].id, note.id);
+    assert_indexed_matches_reference(
+        &library,
+        "restored",
+        &SearchOptions::default(),
+        "restored root",
+    );
+
+    std::fs::remove_dir_all(&root).unwrap();
+    std::fs::write(&root, b"not a folder").unwrap();
+    assert!(library.list(&ListFilter::default()).is_err());
+    assert!(
+        library
+            .search("anything", &SearchOptions::default())
+            .is_err()
+    );
+    assert!(library.refresh().is_err());
+    std::fs::remove_file(&root).unwrap();
+    std::fs::create_dir(&root).unwrap();
+    let listed = library.list(&ListFilter::default()).unwrap();
+    assert!(listed.docs.is_empty());
+}
+
+#[test]
+fn fresh_empty_library_writes_nothing_and_spawns_no_background_build() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().join("documents");
+    let library = Library::open(&root).unwrap();
+    assert!(!library.index_ready());
+    assert!(!library.wait_for_index(std::time::Duration::from_millis(50)));
+    assert!(
+        library
+            .search("anything", &SearchOptions::default())
+            .unwrap()
+            .is_empty()
+    );
+    assert!(!library.wait_for_index(std::time::Duration::from_millis(50)));
+    assert!(!root.join(".search-index").exists());
+    assert!(!root.join(".search-catalog").exists());
+    std::fs::remove_dir_all(&root).unwrap();
+    std::fs::create_dir(&root).unwrap();
+
+    let mut note = library.create(DocKind::Note, t(1, 9), 1).unwrap();
+    note.title = "Fresh library".into();
+    library.save(&note).unwrap();
+    assert!(library.wait_for_index(std::time::Duration::from_secs(30)));
+    let hits = library.search("fresh", &SearchOptions::default()).unwrap();
+    assert_eq!(hits.len(), 1);
+    assert_eq!(hits[0].id, note.id);
+    assert!(root.join(".search-index").exists());
+    assert!(root.join(".search-catalog").exists());
+}
+
+#[test]
 fn listing_persists_broken_entries_and_reopen_matches_scan() {
     let (dir, library) = lib();
     let note = library.create(DocKind::Note, t(1, 9), 1).unwrap();

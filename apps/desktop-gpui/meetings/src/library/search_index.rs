@@ -1,6 +1,7 @@
 use std::cmp::Reverse;
 use std::collections::{BinaryHeap, HashMap, HashSet, VecDeque};
 use std::fs;
+use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, OnceLock, PoisonError, RwLock, Weak};
@@ -419,7 +420,26 @@ fn load_base_index(root: &Path) -> Option<BaseIndex> {
     BaseIndex::decode(bytes)
 }
 
+fn root_is_dir(root: &Path) -> bool {
+    fs::metadata(root).is_ok_and(|meta| meta.is_dir())
+}
+
+fn root_stamp(root: &Path) -> Result<Stamp, LibraryError> {
+    let meta = fs::metadata(root)?;
+    if !meta.is_dir() {
+        return Err(io::Error::new(
+            io::ErrorKind::NotADirectory,
+            "library root is not a directory",
+        )
+        .into());
+    }
+    Ok(Stamp::from_metadata(&meta))
+}
+
 fn write_base_index(root: &Path, base: &BaseIndex) {
+    if !root_is_dir(root) {
+        return;
+    }
     let bytes = base.encode();
     let _ = fs::write(root.join(INDEX_FILE), bytes);
 }
@@ -1325,20 +1345,17 @@ struct RootSync {
     removed: Vec<(String, u32)>,
 }
 
-fn sync_root_locked(root: &Path, catalog: &mut CatalogState) -> RootSync {
+fn sync_root_locked(root: &Path, catalog: &mut CatalogState) -> Result<RootSync, LibraryError> {
     let mut sync = RootSync {
         entries_changed: false,
         added: Vec::new(),
         removed: Vec::new(),
     };
-    let current = Stamp::of(root).ok().flatten();
-    if catalog.root_stamp == current {
-        return sync;
+    let current = root_stamp(root)?;
+    if catalog.root_stamp == Some(current) {
+        return Ok(sync);
     }
-    let Ok(read_dir) = fs::read_dir(root) else {
-        catalog.root_stamp = current;
-        return sync;
-    };
+    let read_dir = fs::read_dir(root)?;
     let mut names: Vec<String> = read_dir
         .filter_map(|entry| entry.ok())
         .filter(|entry| entry.file_type().is_ok_and(|kind| kind.is_dir()))
@@ -1384,19 +1401,15 @@ fn sync_root_locked(root: &Path, catalog: &mut CatalogState) -> RootSync {
             }
         }
     }
-    catalog.root_stamp = current;
-    sync
+    catalog.root_stamp = Some(current);
+    Ok(sync)
 }
 
 fn persist_catalog(root: &Path, catalog: &CatalogState) {
-    let _ = catalog::save_catalog(root, catalog);
-}
-
-fn ensure_placeholder(root: &Path, name: &str) {
-    let path = root.join(name);
-    if !path.exists() {
-        let _ = fs::File::create(path);
+    if !root_is_dir(root) {
+        return;
     }
+    let _ = catalog::save_catalog(root, catalog);
 }
 
 fn apply_root_sync(
@@ -1427,10 +1440,10 @@ fn apply_root_sync(
 
 fn ensure_root_synced(shared: &Arc<Shared>) -> Result<(), LibraryError> {
     let root = shared.root.as_path();
-    let current = Stamp::of(root).ok().flatten();
+    let current = root_stamp(root)?;
     {
         let state = shared.state.read().unwrap_or_else(PoisonError::into_inner);
-        if state.catalog_loaded && state.catalog.root_stamp == current {
+        if state.catalog_loaded && state.catalog.root_stamp == Some(current) {
             return Ok(());
         }
     }
@@ -1442,7 +1455,7 @@ fn ensure_root_synced(shared: &Arc<Shared>) -> Result<(), LibraryError> {
         }
         let sync = {
             let State { catalog, .. } = &mut *state;
-            sync_root_locked(root, catalog)
+            sync_root_locked(root, catalog)?
         };
         let changed = apply_root_sync(&mut state, root, shared, sync, &mut need_build);
         if changed {
@@ -1460,7 +1473,7 @@ fn ensure_root_synced(shared: &Arc<Shared>) -> Result<(), LibraryError> {
 fn reconcile_all(shared: &Arc<Shared>) -> Result<(), LibraryError> {
     let root = shared.root.clone();
     let mut need_build = false;
-    let mut changed = false;
+    let changed;
     let mut persist = false;
     {
         let mut state = shared.state.write().unwrap_or_else(PoisonError::into_inner);
@@ -1468,7 +1481,7 @@ fn reconcile_all(shared: &Arc<Shared>) -> Result<(), LibraryError> {
             return Ok(());
         }
         let before = state.generation;
-        reconcile_locked(shared, &root, &mut state, &mut persist, &mut need_build);
+        reconcile_locked(shared, &root, &mut state, &mut persist, &mut need_build)?;
         changed = before != state.generation;
         if state.index.is_none() && !state.catalog.entries.is_empty() {
             need_build = true;
@@ -1518,13 +1531,13 @@ fn initialize(shared: &Arc<Shared>) -> Result<(), LibraryError> {
     {
         let mut state = shared.state.write().unwrap_or_else(PoisonError::into_inner);
         if !state.catalog_loaded {
-            ensure_placeholder(&root, catalog::CATALOG_FILE);
-            ensure_placeholder(&root, INDEX_FILE);
             match catalog::load_catalog(&root) {
                 Some(catalog) => state.catalog = catalog,
                 None => {
                     let scanned = catalog::scan_catalog(&root);
-                    persist_catalog(&root, &scanned);
+                    if !scanned.entries.is_empty() || !scanned.broken.is_empty() {
+                        persist_catalog(&root, &scanned);
+                    }
                     state.catalog = scanned;
                 }
             }
@@ -1562,14 +1575,14 @@ fn initialize(shared: &Arc<Shared>) -> Result<(), LibraryError> {
                     } else {
                         need_build = true;
                     }
-                } else {
+                } else if !state.catalog.entries.is_empty() {
                     need_build = true;
                 }
             }
         }
         let mut persist = false;
         let mut extra_build = false;
-        reconcile_locked(shared, &root, &mut state, &mut persist, &mut extra_build);
+        reconcile_locked(shared, &root, &mut state, &mut persist, &mut extra_build)?;
         need_build |= extra_build;
         if state.index.is_none() && !state.catalog.entries.is_empty() {
             need_build = true;
@@ -1594,11 +1607,11 @@ fn reconcile_locked(
     state: &mut State,
     persist: &mut bool,
     need_build: &mut bool,
-) {
+) -> Result<(), LibraryError> {
     let mut mutated = false;
     let sync = {
         let State { catalog, .. } = &mut *state;
-        sync_root_locked(root, catalog)
+        sync_root_locked(root, catalog)?
     };
     if apply_root_sync(state, root, shared, sync, need_build) {
         *persist = true;
@@ -1703,6 +1716,7 @@ fn reconcile_locked(
     if mutated {
         state.generation = state.generation.wrapping_add(1);
     }
+    Ok(())
 }
 
 pub(super) fn refresh(shared: &Arc<Shared>) -> Result<(), LibraryError> {
@@ -1714,7 +1728,7 @@ pub(super) fn refresh(shared: &Arc<Shared>) -> Result<(), LibraryError> {
             return Ok(());
         }
         let mut persist = false;
-        reconcile_locked(shared, &root, &mut state, &mut persist, &mut need_build);
+        reconcile_locked(shared, &root, &mut state, &mut persist, &mut need_build)?;
         if state.index.is_none() && !state.catalog.entries.is_empty() {
             need_build = true;
         }
@@ -1779,6 +1793,16 @@ impl Drop for BuildGuard {
 }
 
 pub(super) fn spawn_build(shared: Arc<Shared>) {
+    if shared
+        .state
+        .read()
+        .unwrap_or_else(PoisonError::into_inner)
+        .catalog
+        .entries
+        .is_empty()
+    {
+        return;
+    }
     if shared.build_running.swap(true, Ordering::AcqRel) {
         return;
     }
@@ -1800,6 +1824,9 @@ fn build_until_installed(shared: &Arc<Shared>) {
     let _build_lock = lock(&shared.build_lock);
     for _attempt in 0..4 {
         let root = shared.root.clone();
+        if !root_is_dir(&root) {
+            return;
+        }
         let (snapshot, generation) = {
             let state = shared.state.read().unwrap_or_else(PoisonError::into_inner);
             let snapshot: Vec<(String, DocMeta, Option<Stamp>)> = state
@@ -1810,7 +1837,13 @@ fn build_until_installed(shared: &Arc<Shared>) {
                 .collect();
             (snapshot, state.generation)
         };
+        if snapshot.is_empty() || !root_is_dir(&root) {
+            return;
+        }
         let base = build_base_index(&root, &snapshot);
+        if !root_is_dir(&root) {
+            return;
+        }
         write_base_index(&root, &base);
         let base = Arc::new(base);
         let mut state = shared.state.write().unwrap_or_else(PoisonError::into_inner);
